@@ -169,12 +169,16 @@ fun OwnerDashboardScreen(
 ) {
     val context = LocalContext.current
     val effectiveSession = remember { sessionManager ?: SessionManager(context) }
-    val viewModel = remember { OwnerDashboardViewModel(effectiveSession) }
+    val viewModel = remember { OwnerDashboardViewModel(effectiveSession, context.applicationContext) }
     val state = viewModel.uiState
     val lifecycleOwner = LocalLifecycleOwner.current
     var currentDestination by remember { mutableStateOf(OwnerDestination.DASHBOARD) }
     var selectedDriverForHistory by remember { mutableStateOf<DriverItemUiState?>(null) }
     var selectedLorryId by remember { mutableStateOf<Long?>(null) }
+    var previousDestinationBeforeLorryDetails by remember { mutableStateOf(OwnerDestination.MY_LORRIES) }
+    var previousDestinationBeforeLorryList by remember { mutableStateOf(OwnerDestination.MY_LORRIES) }
+    var previousDestinationBeforeLiveMap by remember { mutableStateOf(OwnerDestination.LIVE_TRACKING_LIST) }
+    var previousDestinationBeforeAddLorry by remember { mutableStateOf(OwnerDestination.MY_LORRIES) }
     var selectedLorryIdForMaintenance by remember { mutableStateOf<Long?>(null) }
     var selectedTrackingLorryId by remember { mutableStateOf<Long?>(null) }
     var selectedTrackingTripId by remember { mutableStateOf<Long?>(null) }
@@ -203,25 +207,39 @@ fun OwnerDashboardScreen(
         }
     }
 
-    // Refresh dashboard metrics dynamically when navigating or returning to the dashboard
+    // Refresh dashboard metrics & keep bottom nav Home selected when returning to Dashboard
     LaunchedEffect(currentDestination) {
         if (currentDestination == OwnerDestination.DASHBOARD) {
+            viewModel.onNavItemSelected(0)
             viewModel.refreshDashboard()
+        } else {
+            viewModel.stopLiveFleetPolling()
         }
     }
 
-    // Auto-refresh dashboard metrics when returning to the application from background (ON_RESUME)
-    DisposableEffect(lifecycleOwner) {
+    // Lifecycle-aware GPS/fleet polling & ON_RESUME refresh strictly when Dashboard is visible
+    DisposableEffect(lifecycleOwner, currentDestination) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                if (currentDestination == OwnerDestination.DASHBOARD) {
-                    viewModel.refreshDashboard()
+            if (currentDestination == OwnerDestination.DASHBOARD) {
+                when (event) {
+                    Lifecycle.Event.ON_START -> viewModel.startLiveFleetPolling()
+                    Lifecycle.Event.ON_RESUME -> viewModel.refreshDashboard()
+                    Lifecycle.Event.ON_STOP -> viewModel.stopLiveFleetPolling()
+                    else -> {}
                 }
+            } else {
+                viewModel.stopLiveFleetPolling()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
+        if (currentDestination == OwnerDestination.DASHBOARD &&
+            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        ) {
+            viewModel.startLiveFleetPolling()
+        }
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.stopLiveFleetPolling()
         }
     }
 
@@ -230,9 +248,9 @@ fun OwnerDashboardScreen(
         when (currentDestination) {
             OwnerDestination.LORRY_TRIP_HISTORY -> currentDestination = OwnerDestination.LORRY_DETAILS
             OwnerDestination.LORRY_MAINTENANCE_HISTORY -> currentDestination = OwnerDestination.LORRY_DETAILS
-            OwnerDestination.LORRY_DETAILS -> currentDestination = OwnerDestination.MY_LORRIES
-            OwnerDestination.RUNNING_LORRIES -> currentDestination = OwnerDestination.MY_LORRIES
-            OwnerDestination.NOT_RUNNING_LORRIES -> currentDestination = OwnerDestination.MY_LORRIES
+            OwnerDestination.LORRY_DETAILS -> currentDestination = previousDestinationBeforeLorryDetails
+            OwnerDestination.RUNNING_LORRIES -> currentDestination = previousDestinationBeforeLorryList
+            OwnerDestination.NOT_RUNNING_LORRIES -> currentDestination = previousDestinationBeforeLorryList
             OwnerDestination.MY_LORRIES -> currentDestination = OwnerDestination.DASHBOARD
             OwnerDestination.FLEET_SUMMARY -> currentDestination = OwnerDestination.DASHBOARD
             OwnerDestination.DRIVER_TRIP_HISTORY -> currentDestination = OwnerDestination.MANAGE_DRIVERS
@@ -242,7 +260,7 @@ fun OwnerDashboardScreen(
             OwnerDestination.ADD_TRIP -> currentDestination = OwnerDestination.DASHBOARD
             OwnerDestination.TRIP_CONFIRMATION -> currentDestination = OwnerDestination.ADD_TRIP
             OwnerDestination.TRIP_CREATION_SUCCESS -> currentDestination = OwnerDestination.DASHBOARD
-            OwnerDestination.ADD_LORRY -> currentDestination = OwnerDestination.MY_LORRIES
+            OwnerDestination.ADD_LORRY -> currentDestination = previousDestinationBeforeAddLorry
             OwnerDestination.ADD_MAINTENANCE -> {
                 currentDestination = if (selectedLorryIdForMaintenance != null) {
                     OwnerDestination.VEHICLE_MAINTENANCE_DETAILS
@@ -252,7 +270,7 @@ fun OwnerDashboardScreen(
             }
             OwnerDestination.VEHICLE_MAINTENANCE_DETAILS -> currentDestination = OwnerDestination.MAINTENANCE_DASHBOARD
             OwnerDestination.MAINTENANCE_DASHBOARD -> currentDestination = OwnerDestination.DASHBOARD
-            OwnerDestination.LIVE_SATELLITE_MAP -> currentDestination = OwnerDestination.LIVE_TRACKING_LIST
+            OwnerDestination.LIVE_SATELLITE_MAP -> currentDestination = previousDestinationBeforeLiveMap
             OwnerDestination.LIVE_TRACKING_LIST -> currentDestination = OwnerDestination.DASHBOARD
             OwnerDestination.MONTHLY_FINANCE_DETAILS -> currentDestination = OwnerDestination.FINANCE_DASHBOARD
             OwnerDestination.FINANCE_DASHBOARD -> currentDestination = OwnerDestination.DASHBOARD
@@ -267,13 +285,23 @@ fun OwnerDashboardScreen(
             MyLorriesScreen(
                 sessionManager = effectiveSession,
                 onBack = { currentDestination = OwnerDestination.DASHBOARD },
-                onAddLorryClick = { currentDestination = OwnerDestination.ADD_LORRY },
+                onAddLorryClick = {
+                    previousDestinationBeforeAddLorry = OwnerDestination.MY_LORRIES
+                    currentDestination = OwnerDestination.ADD_LORRY
+                },
                 onLorryClick = { lorryId ->
                     selectedLorryId = lorryId
+                    previousDestinationBeforeLorryDetails = OwnerDestination.MY_LORRIES
                     currentDestination = OwnerDestination.LORRY_DETAILS
                 },
-                onRunningClick = { currentDestination = OwnerDestination.RUNNING_LORRIES },
-                onNotRunningClick = { currentDestination = OwnerDestination.NOT_RUNNING_LORRIES },
+                onRunningClick = {
+                    previousDestinationBeforeLorryList = OwnerDestination.MY_LORRIES
+                    currentDestination = OwnerDestination.RUNNING_LORRIES
+                },
+                onNotRunningClick = {
+                    previousDestinationBeforeLorryList = OwnerDestination.MY_LORRIES
+                    currentDestination = OwnerDestination.NOT_RUNNING_LORRIES
+                },
                 modifier = modifier
             )
         }
@@ -281,9 +309,10 @@ fun OwnerDashboardScreen(
             RunningLorriesScreen(
                 isRunningFilter = true,
                 sessionManager = effectiveSession,
-                onBack = { currentDestination = OwnerDestination.MY_LORRIES },
+                onBack = { currentDestination = previousDestinationBeforeLorryList },
                 onLorryClick = { lorryId ->
                     selectedLorryId = lorryId
+                    previousDestinationBeforeLorryDetails = OwnerDestination.RUNNING_LORRIES
                     currentDestination = OwnerDestination.LORRY_DETAILS
                 },
                 modifier = modifier
@@ -293,9 +322,10 @@ fun OwnerDashboardScreen(
             RunningLorriesScreen(
                 isRunningFilter = false,
                 sessionManager = effectiveSession,
-                onBack = { currentDestination = OwnerDestination.MY_LORRIES },
+                onBack = { currentDestination = previousDestinationBeforeLorryList },
                 onLorryClick = { lorryId ->
                     selectedLorryId = lorryId
+                    previousDestinationBeforeLorryDetails = OwnerDestination.NOT_RUNNING_LORRIES
                     currentDestination = OwnerDestination.LORRY_DETAILS
                 },
                 modifier = modifier
@@ -306,7 +336,7 @@ fun OwnerDashboardScreen(
             LorryDetailsScreen(
                 lorryId = lorryId,
                 sessionManager = effectiveSession,
-                onBack = { currentDestination = OwnerDestination.MY_LORRIES },
+                onBack = { currentDestination = previousDestinationBeforeLorryDetails },
                 onNavigateToTripHistory = { currentDestination = OwnerDestination.LORRY_TRIP_HISTORY },
                 onNavigateToMaintenanceHistory = {
                     selectedLorryIdForMaintenance = lorryId
@@ -433,10 +463,11 @@ fun OwnerDashboardScreen(
         OwnerDestination.ADD_LORRY -> {
             AddLorryScreen(
                 sessionManager = effectiveSession,
-                onBack = { currentDestination = OwnerDestination.MY_LORRIES },
+                onBack = { currentDestination = previousDestinationBeforeAddLorry },
                 onLorryCreated = { createdLorryId ->
                     viewModel.refreshDashboard()
                     selectedLorryId = createdLorryId
+                    previousDestinationBeforeLorryDetails = OwnerDestination.MY_LORRIES
                     currentDestination = OwnerDestination.LORRY_DETAILS
                 },
                 modifier = modifier
@@ -507,6 +538,7 @@ fun OwnerDashboardScreen(
                 onViewLiveLocation = { lorryId, tripId ->
                     selectedTrackingLorryId = lorryId
                     selectedTrackingTripId = tripId
+                    previousDestinationBeforeLiveMap = OwnerDestination.LIVE_TRACKING_LIST
                     currentDestination = OwnerDestination.LIVE_SATELLITE_MAP
                 },
                 modifier = modifier
@@ -517,7 +549,7 @@ fun OwnerDashboardScreen(
                 lorryId = selectedTrackingLorryId,
                 tripId = selectedTrackingTripId,
                 sessionManager = effectiveSession,
-                onBack = { currentDestination = OwnerDestination.LIVE_TRACKING_LIST },
+                onBack = { currentDestination = previousDestinationBeforeLiveMap },
                 modifier = modifier
             )
         }
@@ -586,8 +618,29 @@ fun OwnerDashboardScreen(
                 onNavigateToDrivers = { currentDestination = OwnerDestination.MANAGE_DRIVERS },
                 onNavigateToChangePassword = { currentDestination = OwnerDestination.CHANGE_PASSWORD },
                 onNavigateToMyLorries = { currentDestination = OwnerDestination.MY_LORRIES },
-                onNavigateToRunningLorries = { currentDestination = OwnerDestination.RUNNING_LORRIES },
-                onNavigateToNotRunningLorries = { currentDestination = OwnerDestination.NOT_RUNNING_LORRIES },
+                onNavigateToRunningLorries = {
+                    previousDestinationBeforeLorryList = OwnerDestination.DASHBOARD
+                    currentDestination = OwnerDestination.RUNNING_LORRIES
+                },
+                onNavigateToNotRunningLorries = {
+                    previousDestinationBeforeLorryList = OwnerDestination.DASHBOARD
+                    currentDestination = OwnerDestination.NOT_RUNNING_LORRIES
+                },
+                onNavigateToLorryDetails = { lorryId ->
+                    selectedLorryId = lorryId
+                    previousDestinationBeforeLorryDetails = OwnerDestination.DASHBOARD
+                    currentDestination = OwnerDestination.LORRY_DETAILS
+                },
+                onNavigateToLiveMap = { lorryId, tripId ->
+                    selectedTrackingLorryId = lorryId
+                    selectedTrackingTripId = tripId
+                    previousDestinationBeforeLiveMap = OwnerDestination.DASHBOARD
+                    currentDestination = OwnerDestination.LIVE_SATELLITE_MAP
+                },
+                onNavigateToAddLorry = {
+                    previousDestinationBeforeAddLorry = OwnerDestination.DASHBOARD
+                    currentDestination = OwnerDestination.ADD_LORRY
+                },
                 onNavigateToReports = { currentDestination = OwnerDestination.FLEET_SUMMARY },
                 onNavigateToMaintenance = { currentDestination = OwnerDestination.MAINTENANCE_DASHBOARD },
                 onNavigateToLiveTracking = { currentDestination = OwnerDestination.LIVE_TRACKING_LIST },
@@ -611,6 +664,9 @@ private fun DashboardMainScaffold(
     onNavigateToMyLorries: () -> Unit,
     onNavigateToRunningLorries: () -> Unit,
     onNavigateToNotRunningLorries: () -> Unit,
+    onNavigateToLorryDetails: (Long) -> Unit = {},
+    onNavigateToLiveMap: (lorryId: Long, tripId: Long) -> Unit = { _, _ -> },
+    onNavigateToAddLorry: () -> Unit = {},
     onNavigateToReports: () -> Unit,
     onNavigateToMaintenance: () -> Unit,
     onNavigateToLiveTracking: () -> Unit = {},
@@ -663,42 +719,37 @@ private fun DashboardMainScaffold(
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
-                    // A. Compact Running Lorry Status & Live Fleet Banner
-                    OwnerLorryStatusCard(
-                        fleetOverview = state.fleetOverview,
-                        recentActivities = state.recentActivities,
-                        lorries = state.lorriesList,
-                        onCardClick = onNavigateToRunningLorries
+                    // A. Redesigned Fleet Tracker Top Content: Summary + Running/Stopped/Ready Carousels
+                    OwnerFleetTrackerDashboardSection(
+                        state = state,
+                        onRetryFleetClick = { viewModel.refreshDashboard() },
+                        onViewAllMyLorriesClick = onNavigateToMyLorries,
+                        onViewAllRunningClick = onNavigateToRunningLorries,
+                        onViewAllStoppedClick = onNavigateToNotRunningLorries,
+                        onViewAllReadyClick = onNavigateToMyLorries,
+                        onVehicleDetailsClick = onNavigateToLorryDetails,
+                        onTrackLiveClick = onNavigateToLiveMap,
+                        onAddLorryClick = onNavigateToAddLorry
+                    )
+
+                    Spacer(modifier = Modifier.height(18.dp))
+
+                    // B. Existing Quick Actions Section (Preserved: Add Trip, Manage Drivers, My Lorries)
+                    QuickActionsSection(
+                        onAddTripClick = onNavigateToAddTrip,
+                        onManageDriversClick = onNavigateToDrivers,
+                        onMyLorriesClick = onNavigateToMyLorries
                     )
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    // B. Circular Fleet Overview (Donut Chart, Status Counts, Watermark & Month Filter)
-                    CircularFleetOverviewCard(
-                        fleetOverview = state.fleetOverview,
-                        onRunningClick = onNavigateToRunningLorries,
-                        onReadyClick = onNavigateToMyLorries,
-                        onNotReadyClick = onNavigateToNotRunningLorries
-                    )
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    // C. Financial Summary Cards (2x2 Grid: Total Trips, Total Income, Total Expenses, Net Profit)
+                    // C. Existing Financial Summary Cards (2x2 Grid: Total Trips, Total Income, Total Expenses, Net Profit)
                     DashboardFinancialCardsGrid(
                         financialSummary = state.financialSummary,
                         onTripsClick = onNavigateToTripHistory,
                         onIncomeClick = onNavigateToFinance,
                         onExpensesClick = onNavigateToMaintenance,
                         onProfitClick = onNavigateToFinance
-                    )
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    // D. Quick Actions Section (Exactly 3 Actions: Add Trip, Manage Drivers, My Lorries)
-                    QuickActionsSection(
-                        onAddTripClick = onNavigateToAddTrip,
-                        onManageDriversClick = onNavigateToDrivers,
-                        onMyLorriesClick = onNavigateToMyLorries
                     )
 
                     Spacer(modifier = Modifier.height(24.dp))

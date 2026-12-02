@@ -65,7 +65,8 @@ data class LorryCardUiState(
     val cancelledTrips: Long = 0,
     val totalRecordedDistanceKm: Double = 0.0,
     val totalMaintenanceCost: Double = 0.0,
-    val notes: String? = null
+    val notes: String? = null,
+    val lastTripDate: String? = null
 )
 
 data class MyLorriesUiState(
@@ -265,7 +266,8 @@ class MyLorriesViewModel(
                             cancelledTrips = obj.optLong("cancelledTrips", 0L),
                             totalRecordedDistanceKm = obj.optDouble("totalRecordedDistanceKm", 0.0),
                             totalMaintenanceCost = obj.optDouble("totalMaintenanceCost", 0.0),
-                            notes = if (obj.has("notes") && !obj.isNull("notes")) obj.optString("notes") else null
+                            notes = if (obj.has("notes") && !obj.isNull("notes")) obj.optString("notes") else null,
+                            lastTripDate = if (obj.has("lastTripDate") && !obj.isNull("lastTripDate")) obj.optString("lastTripDate") else null
                         )
                     )
                 }
