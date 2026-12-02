@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.lorryowner.app.network.ApiConfig
+import com.lorryowner.app.network.HttpRetryHelper
 import com.lorryowner.app.security.SessionManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -94,13 +95,14 @@ class OwnerTripDetailsViewModel(
     private val sessionManager: SessionManager? = null,
     autoLoad: Boolean = true,
     private val baseUrlOverride: String? = null,
-    private val tokenOverride: String? = null
+    private val tokenOverride: String? = null,
+    private val retryDelayMs: Long = HttpRetryHelper.DEFAULT_RETRY_DELAY_MS
 ) : ViewModel() {
 
     companion object {
         private const val TAG = "OwnerTripDetailsVM"
-        private const val CONNECT_TIMEOUT_MS = 15000
-        private const val READ_TIMEOUT_MS = 20000
+        private const val CONNECT_TIMEOUT_MS = HttpRetryHelper.DEFAULT_CONNECT_TIMEOUT_MS
+        private const val READ_TIMEOUT_MS = HttpRetryHelper.DEFAULT_READ_TIMEOUT_MS
     }
 
     var uiState by mutableStateOf(OwnerTripDetailsUiState(id = tripId))
@@ -231,20 +233,15 @@ class OwnerTripDetailsViewModel(
 
         for (baseUrl in candidateUrls) {
             val endpointUrl = "$baseUrl/api/owner/trips/$tripId/details"
-            var connection: HttpURLConnection? = null
             try {
-                val url = URL(endpointUrl)
-                connection = (url.openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = CONNECT_TIMEOUT_MS
-                    readTimeout = READ_TIMEOUT_MS
-                    setRequestProperty("Accept", "application/json")
-                    setRequestProperty("Authorization", "Bearer $token")
-                }
-
-                val responseCode = connection.responseCode
+                val res = HttpRetryHelper.executeGetWithColdStartRetry(
+                    endpointUrl = endpointUrl,
+                    token = token,
+                    retryDelayMs = retryDelayMs
+                )
+                val responseCode = res.statusCode
                 if (responseCode == HttpURLConnection.HTTP_OK) {
-                    val rawJson = connection.inputStream.bufferedReader().use(BufferedReader::readText)
+                    val rawJson = res.body.orEmpty()
                     val json = JSONObject(rawJson)
 
                     // Parse Maintenance Records
@@ -300,7 +297,7 @@ class OwnerTripDetailsViewModel(
                         lorryId = if (json.has("lorryId") && !json.isNull("lorryId")) json.optLong("lorryId") else null,
                         lorryRegistration = optSafeString(json, "lorryRegistration", "Fleet Lorry"),
                         lorryMakeModel = optNullableString(json, "lorryMakeModel"),
-                        driverId = if (json.has("driverId") && !json.isNull("driverId")) json.optLong("driverId") else null,
+                        driverId = if (objHasNonNull(json, "driverId")) json.optLong("driverId") else null,
                         driverName = optSafeString(json, "driverName", "Unassigned"),
                         driverPhone = optNullableString(json, "driverPhone"),
                         origin = optSafeString(json, "origin", optSafeString(json, "originLocation", "Unknown")),
@@ -334,55 +331,40 @@ class OwnerTripDetailsViewModel(
                         HttpURLConnection.HTTP_NOT_IMPLEMENTED
                     )
                 ) {
-                    val primaryErr = runCatching {
-                        connection.errorStream?.bufferedReader()?.use(BufferedReader::readText)
-                    }.getOrNull()
-                    connection.disconnect()
-                    connection = null
-
                     Log.i(TAG, "Server returned HTTP $responseCode on /details. Falling back to basic /api/owner/trips/$tripId")
                     val fallback = fetchDetailsFallbackLegacy(baseUrl, token)
                     if (fallback.isSuccess) {
                         return fallback
                     }
                     lastException = (fallback.exceptionOrNull() as? Exception)
-                        ?: Exception("HTTP $responseCode fallback failed: $primaryErr")
+                        ?: Exception(HttpRetryHelper.formatHttpErrorMessage(responseCode, res.body))
                 } else {
-                    val err = runCatching {
-                        connection.errorStream?.bufferedReader()?.use(BufferedReader::readText)
-                    }.getOrNull()
-                    lastException = Exception("HTTP $responseCode: $err")
+                    lastException = Exception(HttpRetryHelper.formatHttpErrorMessage(responseCode, res.body))
                 }
             } catch (e: Exception) {
-                lastException = e
+                lastException = Exception(HttpRetryHelper.formatNetworkExceptionMessage(e), e)
                 Log.w(TAG, "Failed to connect to $baseUrl: ${e.message}")
-            } finally {
-                connection?.disconnect()
             }
         }
 
         return Result.failure(lastException ?: Exception("Network request failed"))
     }
 
+    private fun objHasNonNull(obj: JSONObject, key: String): Boolean {
+        return obj.has(key) && !obj.isNull(key)
+    }
+
     private fun fetchDetailsFallbackLegacy(baseUrl: String, token: String): Result<OwnerTripDetailsUiState> {
-        var conn: HttpURLConnection? = null
         return try {
-            val url = URL("$baseUrl/api/owner/trips/$tripId")
-            conn = (url.openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("Authorization", "Bearer $token")
-            }
+            val res = HttpRetryHelper.executeGetWithColdStartRetry(
+                endpointUrl = "$baseUrl/api/owner/trips/$tripId",
+                token = token,
+                retryDelayMs = retryDelayMs
+            )
 
-            val code = conn.responseCode
+            val code = res.statusCode
             if (code == HttpURLConnection.HTTP_OK) {
-                val raw = conn.inputStream.bufferedReader().use(BufferedReader::readText)
-                conn.disconnect()
-                conn = null
-
-                val json = JSONObject(raw)
+                val json = JSONObject(res.body.orEmpty())
                 val revenue = json.optDouble("tripAmount", 0.0)
                 val lorryId = if (json.has("lorryId") && !json.isNull("lorryId")) json.optLong("lorryId") else null
 
@@ -419,15 +401,10 @@ class OwnerTripDetailsViewModel(
                 )
                 Result.success(state)
             } else {
-                val err = runCatching {
-                    conn.errorStream?.bufferedReader()?.use(BufferedReader::readText)
-                }.getOrNull()
-                Result.failure(Exception("HTTP $code: $err"))
+                Result.failure(Exception(HttpRetryHelper.formatHttpErrorMessage(code, res.body)))
             }
         } catch (e: Exception) {
-            Result.failure(e)
-        } finally {
-            conn?.disconnect()
+            Result.failure(Exception(HttpRetryHelper.formatNetworkExceptionMessage(e), e))
         }
     }
 
@@ -500,10 +477,10 @@ class OwnerTripDetailsViewModel(
                     val err = runCatching {
                         connection.errorStream?.bufferedReader()?.use(BufferedReader::readText)
                     }.getOrNull()
-                    lastException = Exception("HTTP $code: $err")
+                    lastException = Exception(HttpRetryHelper.formatHttpErrorMessage(code, err))
                 }
             } catch (e: Exception) {
-                lastException = e
+                lastException = Exception(HttpRetryHelper.formatNetworkExceptionMessage(e), e)
                 Log.w(TAG, "Expense post error: ${e.message}")
             } finally {
                 connection?.disconnect()
@@ -542,11 +519,13 @@ class OwnerTripDetailsViewModel(
                 if (code == HttpURLConnection.HTTP_NO_CONTENT || code == HttpURLConnection.HTTP_OK) {
                     return Result.success(Unit)
                 } else {
-                    val err = connection.errorStream?.bufferedReader()?.use(BufferedReader::readText)
-                    lastException = Exception("HTTP $code: $err")
+                    val err = runCatching {
+                        connection.errorStream?.bufferedReader()?.use(BufferedReader::readText)
+                    }.getOrNull()
+                    lastException = Exception(HttpRetryHelper.formatHttpErrorMessage(code, err))
                 }
             } catch (e: Exception) {
-                lastException = e
+                lastException = Exception(HttpRetryHelper.formatNetworkExceptionMessage(e), e)
             } finally {
                 connection?.disconnect()
             }

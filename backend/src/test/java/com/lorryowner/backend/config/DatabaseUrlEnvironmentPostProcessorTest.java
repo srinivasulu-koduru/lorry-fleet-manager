@@ -222,4 +222,19 @@ class DatabaseUrlEnvironmentPostProcessorTest {
             System.setErr(originalErr);
         }
     }
+
+    @Test
+    @DisplayName("Production application.yml configures Hikari startup retry and keepalive for cold-waking cloud PostgreSQL")
+    void testProductionHikariResilienceSettings() {
+        var yaml = new org.springframework.beans.factory.config.YamlPropertiesFactoryBean();
+        yaml.setResources(new org.springframework.core.io.FileSystemResource("src/main/resources/application.yml"));
+        java.util.Properties props = yaml.getObject();
+
+        assertThat(props).isNotNull();
+        assertThat(props.getProperty("spring.datasource.hikari.initialization-fail-timeout")).isEqualTo("60000");
+        assertThat(props.getProperty("spring.datasource.hikari.keepalive-time")).isEqualTo("120000");
+        assertThat(props.getProperty("spring.datasource.hikari.max-lifetime")).isEqualTo("600000");
+        assertThat(props.getProperty("spring.datasource.hikari.validation-timeout")).isEqualTo("5000");
+        assertThat(props.getProperty("spring.datasource.hikari.maximum-pool-size")).isEqualTo("3");
+    }
 }

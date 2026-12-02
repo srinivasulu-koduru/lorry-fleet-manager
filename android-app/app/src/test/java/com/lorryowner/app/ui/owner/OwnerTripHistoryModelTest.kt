@@ -389,4 +389,100 @@ class OwnerTripHistoryModelTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun testTripHistory_retriesOnceOnTransient503DuringColdWakeAndSucceeds() {
+        val attempts = java.util.concurrent.atomic.AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/owner/trips") { exchange ->
+            val attempt = attempts.incrementAndGet()
+            if (attempt == 1) {
+                val body = "<html>503 Service Unavailable</html>".toByteArray()
+                exchange.sendResponseHeaders(503, body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
+            } else {
+                val body = """{"trips":[{"id":101,"tripReference":"TRIP-2026-101","driverName":"Ramesh","lorryRegistration":"AP 21 TX 1234","originLocation":"Hyderabad","destinationLocation":"Bangalore","tripStatus":"COMPLETED","tripDate":"2026-11-26","distanceKm":570,"tripAmount":45000}],"totalElements":1,"totalPages":1,"currentPage":0,"pageSize":50}""".toByteArray()
+                exchange.sendResponseHeaders(200, body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
+            }
+        }
+        server.start()
+        try {
+            val baseUrl = "http://127.0.0.1:${server.address.port}"
+            val vm = OwnerTripHistoryViewModel(
+                sessionManager = null,
+                autoLoad = false,
+                baseUrlOverride = baseUrl,
+                tokenOverride = "test-jwt-token",
+                retryDelayMs = 10L
+            )
+            val result = vm.fetchTripsBlocking()
+            assertTrue("Expected transient 503 retry to succeed, got: ${result.exceptionOrNull()}", result.isSuccess)
+            assertEquals(2, attempts.get())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun testHttpRetryHelper_recoversBodyAfterSingle503() {
+        val attempts = java.util.concurrent.atomic.AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/owner/trips") { exchange ->
+            if (attempts.incrementAndGet() == 1) {
+                val body = "<html>503</html>".toByteArray()
+                exchange.sendResponseHeaders(503, body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
+            } else {
+                val body = """{"trips":[{"id":101}],"totalElements":1}""".toByteArray()
+                exchange.sendResponseHeaders(200, body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
+            }
+        }
+        server.start()
+        try {
+            val res = com.lorryowner.app.network.HttpRetryHelper.executeGetWithColdStartRetry(
+                endpointUrl = "http://127.0.0.1:${server.address.port}/api/owner/trips",
+                token = "test-jwt-token",
+                retryDelayMs = 10L
+            )
+            assertEquals(200, res.statusCode)
+            assertEquals(2, attempts.get())
+            assertTrue(res.body.orEmpty().contains("\"totalElements\":1"))
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun testTripDetails_retriesOnceOnTransient502AndFormatsFriendlyErrorWhenStillWaking() {
+        val attempts = java.util.concurrent.atomic.AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/owner/trips/101/details") { exchange ->
+            attempts.incrementAndGet()
+            val body = "<html>Bad Gateway</html>".toByteArray()
+            exchange.sendResponseHeaders(502, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            val baseUrl = "http://127.0.0.1:${server.address.port}"
+            val vm = OwnerTripDetailsViewModel(
+                tripId = 101L,
+                sessionManager = null,
+                autoLoad = false,
+                baseUrlOverride = baseUrl,
+                tokenOverride = "test-jwt-token",
+                retryDelayMs = 10L
+            )
+            val result = vm.fetchDetailsBlocking()
+            assertTrue(result.isFailure)
+            assertEquals(2, attempts.get())
+            val msg = result.exceptionOrNull()?.message.orEmpty()
+            assertTrue("Expected waking-up friendly error, got: $msg", msg.contains("waking up", ignoreCase = true))
+            assertFalse("Must not leak raw HTML in UI error, got: $msg", msg.contains("<html>"))
+        } finally {
+            server.stop(0)
+        }
+    }
 }

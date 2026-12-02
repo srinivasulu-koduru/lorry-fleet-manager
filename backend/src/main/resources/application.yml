@@ -18,11 +18,15 @@ spring:
     password: ${DATABASE_PASSWORD:${DB_PASSWORD:${DB_PASS:}}}
     driver-class-name: org.postgresql.Driver
     hikari:
-      # Tuned for 512 MB RAM container (Voroa Free Nano)
+      # Tuned for 512 MB RAM container (Voroa Free Nano) and cold-waking cloud PostgreSQL
       maximum-pool-size: 3
       minimum-idle: 1
       idle-timeout: 30000
       connection-timeout: 30000
+      initialization-fail-timeout: 60000
+      keepalive-time: 120000
+      max-lifetime: 600000
+      validation-timeout: 5000
       pool-name: LorryOwnerHikariCP
       data-source-properties:
         connectTimeout: 15

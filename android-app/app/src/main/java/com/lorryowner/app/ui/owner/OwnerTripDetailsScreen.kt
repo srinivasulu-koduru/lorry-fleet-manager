@@ -128,17 +128,97 @@ fun OwnerTripDetailsScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(BhpBgLight),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                // 1. Trip Header Summary Card
-                item {
-                    TripHeaderCard(state = state)
+            if (state.isLoading && state.tripReference.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(BhpBgLight),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = BhpMaroonPrimary)
                 }
+            } else if (state.errorMessage != null && state.tripReference.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(BhpBgLight)
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, BhpCardBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text("⚠️", fontSize = 36.sp)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Failed to load trip details",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                color = BhpTextPrimary
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = state.errorMessage ?: "Unknown error",
+                                fontSize = 13.sp,
+                                color = BhpTextSecondary,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Button(
+                                onClick = { viewModel.loadTripDetails() },
+                                colors = ButtonDefaults.buttonColors(containerColor = BhpMaroonPrimary),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Retry", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(BhpBgLight),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    if (state.errorMessage != null) {
+                        item {
+                            Card(
+                                shape = RoundedCornerShape(12.dp),
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF2F2)),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, BhpErrorRed.copy(alpha = 0.4f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = state.errorMessage ?: "Request failed",
+                                        fontSize = 12.5.sp,
+                                        color = BhpErrorRed,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = { viewModel.loadTripDetails() }) {
+                                        Text("Retry", color = BhpMaroonPrimary, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 1. Trip Header Summary Card
+                    item {
+                        TripHeaderCard(state = state)
+                    }
 
                 // 2. Financial Summary & Profit Card (Phase 3)
                 item {
@@ -261,9 +341,10 @@ fun OwnerTripDetailsScreen(
                     }
                 }
 
-                // Bottom padding spacer for FAB
-                item {
-                    Spacer(modifier = Modifier.height(64.dp))
+                    // Bottom padding spacer for FAB
+                    item {
+                        Spacer(modifier = Modifier.height(64.dp))
+                    }
                 }
             }
         }

@@ -13,9 +13,10 @@ COPY .mvn/ .mvn/
 COPY mvnw pom.xml ./
 RUN chmod +x ./mvnw && ./mvnw dependency:go-offline -B
 
-# Copy application source code and compile production JAR
+# Copy application source code, compile production JAR, and unpack via Spring Boot tools for faster cold start
 COPY src/ ./src/
-RUN ./mvnw clean package -DskipTests -B
+RUN ./mvnw clean package -DskipTests -B && \
+    java -Djarmode=tools -jar /workspace/target/*.jar extract --destination /workspace/target/extracted --application-filename app.jar
 
 # --- Stage 2: Minimal Production Runtime ---
 FROM eclipse-temurin:21-jre-jammy
@@ -27,18 +28,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf 
 # Create a non-root system user and group for security
 RUN groupadd -r appgroup && useradd -r -g appgroup -d /app -s /sbin/nologin appuser
 
-# Create directory for file uploads and set permissions
-RUN mkdir -p /app/uploads/documents && chown -R appuser:appgroup /app
+# Create directory for file uploads and copy unpacked Spring Boot application
+RUN mkdir -p /app/uploads/documents
+COPY --from=builder --chown=appuser:appgroup /workspace/target/extracted/ /app/
+RUN chown -R appuser:appgroup /app
 
-# Copy the fat JAR from the builder stage
-COPY --from=builder /workspace/target/*.jar /app/app.jar
-
-# JVM memory configuration for 512 MB RAM container:
+# JVM memory & fast cold-start configuration for 512 MB RAM container:
 # -XX:+UseContainerSupport: accurately detects cgroup container memory limits
 # -XX:MaxRAMPercentage=75.0: caps heap at ~384 MB, reserving ~128 MB for Metaspace/threads
 # -XX:InitialRAMPercentage=40.0: quick boot heap allocation (~200 MB)
+# -XX:+TieredCompilation -XX:TieredStopAtLevel=1: reduces startup CPU and avoids C2 stalls on Nano CPUs
 # -XX:+ExitOnOutOfMemoryError: clean exit on OOM so container orchestrator restarts smoothly
-ENV JAVA_OPTS="-XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=40.0 -XX:+UseSerialGC -XX:CICompilerCount=2 -Djava.security.egd=file:/dev/./urandom -XX:+ExitOnOutOfMemoryError"
+ENV JAVA_OPTS="-XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=40.0 -XX:+UseSerialGC -XX:+TieredCompilation -XX:TieredStopAtLevel=1 -Djava.security.egd=file:/dev/./urandom -XX:+ExitOnOutOfMemoryError"
 ENV PORT=8080
 
 EXPOSE 8080
